@@ -260,24 +260,41 @@ function exifDateToIso(raw, offsetRaw) {
   if (year < 2000) return undefined;
 
   let offsetMinutes = 0;
-  const offsetMatch = /^([+-])(\d{2}):(\d{2})$/.exec(offsetRaw || '');
-  if (offsetMatch) {
-    offsetMinutes = (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3])) * (offsetMatch[1] === '-' ? -1 : 1);
+  if (offsetRaw) {
+    const offsetMatch = /^([+-])(\d{2}):(\d{2})$/.exec(offsetRaw);
+    if (!offsetMatch) {
+      // Present but unparseable - don't guess UTC for a tag that claims to
+      // carry a real offset; let the caller fall back to the next date tag
+      // (or upload-time) instead.
+      return undefined;
+    }
+    const offsetHours = Number(offsetMatch[2]);
+    const offsetMins = Number(offsetMatch[3]);
+    if (offsetHours > 23 || offsetMins > 59) {
+      // A value like "+02:99" or "+99:00" is corrupt, not a real timezone -
+      // treating it literally could silently shift the result onto the
+      // wrong UTC day. Reject the whole tag rather than apply a bogus
+      // shift.
+      return undefined;
+    }
+    offsetMinutes = (offsetHours * 60 + offsetMins) * (offsetMatch[1] === '-' ? -1 : 1);
   }
   const utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - offsetMinutes * 60000;
   return new Date(utcMs).toISOString();
 }
 
 // Tries DateTimeOriginal (+ OffsetTimeOriginal) first, then
-// DateTimeDigitized (+ OffsetTimeDigitized), then IFD0's own DateTime (+
-// OffsetTime) - each full tag pair tried in its own right so an invalid
-// higher-priority value doesn't block a usable fallback. Mirrors
-// readExifDateTaken in photos.ts.
+// DateTimeDigitized (+ OffsetTimeDigitized), then IFD0's own DateTime -
+// whose offset, OffsetTime (0x9010), still lives in the Exif SubIFD (not
+// IFD0), so that fallback still consults the SubIFD for its offset even
+// though the date itself comes from IFD0. Each full tag pair is tried in
+// its own right so an invalid higher-priority value doesn't block a usable
+// fallback. Mirrors readExifDateTaken in photos.ts.
 function readExifDateTaken(view, tiffStart, ifd0, little) {
-  const readTag = (ifd, dateTag, offsetTag) => {
-    const dateEntry = ifd[dateTag];
+  const readTag = (dateIfd, dateTag, offsetIfd, offsetTag) => {
+    const dateEntry = dateIfd[dateTag];
     if (!dateEntry) return undefined;
-    const offsetEntry = offsetTag ? ifd[offsetTag] : undefined;
+    const offsetEntry = offsetIfd && offsetTag ? offsetIfd[offsetTag] : undefined;
     return exifDateToIso(
       readAscii(view, tiffStart, dateEntry, little),
       offsetEntry ? readAscii(view, tiffStart, offsetEntry, little) : undefined,
@@ -285,15 +302,16 @@ function readExifDateTaken(view, tiffStart, ifd0, little) {
   };
 
   const exifPointer = ifd0[0x8769];
+  let exifIfd;
   if (exifPointer) {
     const exifIfdOffset = view.getUint32(exifPointer.valueOffset, little);
-    const exifIfd = readIfd(view, tiffStart, tiffStart + exifIfdOffset, little);
-    const original = readTag(exifIfd, 0x9003, 0x9011);
+    exifIfd = readIfd(view, tiffStart, tiffStart + exifIfdOffset, little);
+    const original = readTag(exifIfd, 0x9003, exifIfd, 0x9011);
     if (original) return original;
-    const digitized = readTag(exifIfd, 0x9004, 0x9012);
+    const digitized = readTag(exifIfd, 0x9004, exifIfd, 0x9012);
     if (digitized) return digitized;
   }
-  return readTag(ifd0, 0x0132, undefined);
+  return readTag(ifd0, 0x0132, exifIfd, 0x9010);
 }
 
 function parseTiffCapturedAt(view, tiffStart) {
