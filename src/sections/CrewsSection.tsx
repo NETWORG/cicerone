@@ -7,7 +7,7 @@ export default function CrewsSection() {
       <div className="max-w-7xl mx-auto">
         <div className="text-center mb-12">
           <p className="text-rally-500 text-sm font-semibold uppercase tracking-widest mb-3">
-            On The Road
+            Transalpine 2026
           </p>
           <h2 className="font-display text-5xl md:text-6xl text-asphalt-100 tracking-wide">
             THE CREWS

@@ -10,13 +10,13 @@ export default function ItinerarySection() {
       <div className="max-w-4xl mx-auto">
         <div className="text-center mb-12">
           <p className="text-rally-500 text-sm font-semibold uppercase tracking-widest mb-3">
-            Day by Day
+            Transalpine 2026 · Day by Day
           </p>
           <h2 className="font-display text-5xl md:text-6xl text-asphalt-100 tracking-wide">
             ITINERARY
           </h2>
           <p className="text-asphalt-400 text-sm mt-4">
-            Stops are planned, not compulsory. The spirit of the rallye is relaxed.
+            Where we stopped, day by day. The spirit of the rallye is relaxed.
           </p>
         </div>
 

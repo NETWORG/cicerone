@@ -22,7 +22,7 @@ export default function Hero() {
         {/* Edition badge */}
         <div className="inline-flex items-center gap-2 border border-white/50 text-white/90 text-sm font-medium px-4 py-2 rounded-full mb-8">
           <Flag size={14} strokeWidth={1.5} />
-          <span>Transalpine Edition · 18–26 Jul 2026</span>
+          <span>The Liberation Trail · April 2027</span>
         </div>
 
         {/* Title */}
@@ -32,20 +32,21 @@ export default function Hero() {
         </h1>
 
         <p className="font-display text-2xl sm:text-3xl text-white/70 tracking-wider mb-4">
-          TRANSALPINE EDITION 2026
+          2027: THE LIBERATION TRAIL
         </p>
 
         <p className="text-white/60 text-base sm:text-lg max-w-2xl mx-auto mb-2">
-          Alps - Italy - Monaco - France - Switzerland - Germany
+          Prague → Benelux → Hamburg → Prague
         </p>
         <p className="text-white/50 text-sm sm:text-base max-w-xl mx-auto mb-10">
-          18–26 July 2026 · Fun cars. Great places. Breakdowns welcome.
+          In 1944, the Allies fought their way from the Ardennes to northern Germany.
+          In April 2027, we’re driving the same route from Prague.
         </p>
 
         {/* CTA */}
         <div className="flex flex-col sm:flex-row gap-4 justify-center">
           <a href="#route" className="btn-primary text-base px-8 py-4">
-            See the Route
+            Relive Transalpine 2026
           </a>
         </div>
       </div>

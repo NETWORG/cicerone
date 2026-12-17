@@ -11,12 +11,23 @@ export interface Edition {
 
 export const EDITIONS: Edition[] = [
   {
+    id: 'liberation-trail-2027',
+    year: 2027,
+    title: 'The Liberation Trail',
+    subtitle: 'Prague → Benelux → Hamburg → Prague',
+    dates: 'Apr 2027',
+    active: true,
+    countries: ['CZ', 'DE', 'LU', 'BE', 'NL'],
+    summary:
+      'In 1944, the Allies fought their way from the Ardennes to northern Germany. In April 2027, we’re driving the same route from Prague.',
+  },
+  {
     id: 'transalpine-2026',
     year: 2026,
     title: 'Transalpine Edition',
     subtitle: 'Prague → Alps → Italy → Monaco → France → Switzerland → Germany → Prague',
     dates: '18–26 Jul 2026',
-    active: true,
+    active: false,
     countries: ['CZ', 'AT', 'IT', 'MC', 'FR', 'CH', 'DE'],
     summary:
       'The second Cicerone Rallye takes the Grand Tour across the Alps, through the Italian automotive heartland, along the Riviera, and back north through Geneva and Stuttgart.',

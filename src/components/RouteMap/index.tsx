@@ -11,11 +11,16 @@ import { useCrewPositions } from '../../hooks/useCrewPositions';
 
 const API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
 
+// The map shows the finished Transalpine 2026 trip, so live crew tracking
+// (position polling, car markers and the tracker table) is switched off.
+// Set back to true while the next trip is on the road.
+const LIVE_TRACKING = false;
+
 export default function RouteMap() {
   const { isFullscreen, toggleFullscreen } = useFullscreenToggle();
   // Polled once here and shared by both the map markers and the tracker
   // table below, so they stay in sync without double-fetching.
-  const positions = useCrewPositions();
+  const positions = useCrewPositions(LIVE_TRACKING);
   const [selectedCrewId, setSelectedCrewId] = useState<string | null>(null);
 
   if (!API_KEY) {
@@ -59,11 +64,13 @@ export default function RouteMap() {
 
         {!isFullscreen && (
           <div className="route-map-sidebar flex flex-col gap-4 lg:min-h-0">
-            <TrackerTable
-              positions={positions}
-              selectedCrewId={selectedCrewId}
-              onSelectCrew={setSelectedCrewId}
-            />
+            {LIVE_TRACKING && (
+              <TrackerTable
+                positions={positions}
+                selectedCrewId={selectedCrewId}
+                onSelectCrew={setSelectedCrewId}
+              />
+            )}
             <DayStatsTable />
             <PhotoStreamTile />
           </div>

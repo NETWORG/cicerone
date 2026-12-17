@@ -18,12 +18,16 @@ const POLL_INTERVAL_MS = 10_000;
  * Table Storage has no realtime push/subscription, so we poll on a short
  * interval instead - trivial in cost/traffic at this scale (a handful of
  * crews, a few KB per response).
+ *
+ * Pass `enabled: false` between trips: no requests are made and an empty
+ * list is returned, so no stale car markers show up on the map.
  */
-export function useCrewPositions(): CrewPosition[] {
+export function useCrewPositions(enabled = true): CrewPosition[] {
   const [positions, setPositions] = useState<CrewPosition[]>([]);
   const isMounted = useRef(true);
 
   useEffect(() => {
+    if (!enabled) return;
     isMounted.current = true;
 
     async function poll() {
@@ -45,7 +49,7 @@ export function useCrewPositions(): CrewPosition[] {
       isMounted.current = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [enabled]);
 
-  return positions;
+  return enabled ? positions : [];
 }

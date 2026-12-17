@@ -26,7 +26,7 @@ export default function PhotoStreamTile() {
   return (
     <div className="bg-white border border-asphalt-700 shadow-sm rounded flex flex-col">
       <div className="flex items-center justify-between px-4 pt-4 pb-3">
-        <h3 className="text-sm font-semibold uppercase tracking-wide text-asphalt-300">Latest photos</h3>
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-asphalt-300">Trip photos</h3>
         <a href="#follow" className="text-xs font-semibold text-rally-600 hover:text-rally-700">
           View all
         </a>

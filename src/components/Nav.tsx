@@ -2,11 +2,12 @@ import { useState, useEffect } from 'react';
 import { Menu, X } from 'lucide-react';
 
 const NAV_ITEMS = [
-  { href: '#route', label: 'Route' },
-  { href: '#follow', label: 'Follow' },
+  { href: '#home', label: '2027' },
+  { href: '#route', label: '2026 Route' },
+  { href: '#follow', label: 'Photos' },
   { href: '#itinerary', label: 'Itinerary' },
   { href: '#crews', label: 'Crews' },
-  { href: '#last-year', label: 'Last Year' },
+  { href: '#last-year', label: '2025' },
 ];
 
 export default function Nav() {

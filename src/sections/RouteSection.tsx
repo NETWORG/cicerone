@@ -21,10 +21,10 @@ export default function RouteSection() {
       <div className="max-w-7xl mx-auto">
         <div className="text-center mb-10">
           <p className="text-sun-600 text-sm font-semibold uppercase tracking-widest mb-3">
-            Nine Days, Six Countries
+            Transalpine Edition · July 2026
           </p>
           <h2 className="font-display text-5xl md:text-6xl text-asphalt-100 mb-4 tracking-wide">
-            The Route
+            The 2026 Route
           </h2>
 
           {/* Country flags row */}
@@ -44,7 +44,7 @@ export default function RouteSection() {
             })}
           </div>
           <p className="text-asphalt-300 text-sm mt-4">
-            Click any pin for details. Each color traces one day's drive.
+            Nine days, six countries. Click any pin for details. Each color traces one day's drive.
           </p>
         </div>
 

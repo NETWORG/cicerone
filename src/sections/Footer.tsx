@@ -11,11 +11,12 @@ export default function Footer() {
         {/* Nav links */}
         <nav className="flex flex-wrap justify-center gap-x-6 gap-y-2">
           {[
-            ['#route', 'Route'],
-            ['#follow', 'Follow'],
+            ['#home', '2027'],
+            ['#route', '2026 Route'],
+            ['#follow', 'Photos'],
             ['#itinerary', 'Itinerary'],
             ['#crews', 'Crews'],
-            ['#last-year', 'Last Year'],
+            ['#last-year', '2025'],
           ].map(([href, label]) => (
             <a
               key={href}
@@ -29,7 +30,7 @@ export default function Footer() {
 
         {/* Copy */}
         <p className="text-ink-500 text-xs text-center md:text-right">
-          Cicerone Rallye 2026
+          Cicerone Rallye 2027
         </p>
       </div>
     </footer>
