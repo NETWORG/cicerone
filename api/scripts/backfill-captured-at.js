@@ -20,6 +20,18 @@
  * else, and never deletes any row or blob - there is no way for it to
  * lose data, only to correct one field.
  *
+ * Only rows that still look like the pre-fix bug are auto-corrected: the
+ * bug always stamped `capturedAt` to the same instant as `uploadedAt`, so
+ * a row is only touched when the two are still within a few minutes of
+ * each other. A photo someone already corrected by hand (mediaItemPatch)
+ * will have a `capturedAt` that diverges from `uploadedAt` on its own and
+ * is left untouched, logged as "needs review" instead - this script never
+ * second-guesses a deliberate manual correction, even if that correction
+ * doesn't match what EXIF says (e.g. the camera's clock itself was wrong).
+ * Each write is conditioned on the row's `etag` at list time, so a
+ * concurrent edit (e.g. the uploader fixing the same row by hand while
+ * this runs) is reported as a conflict rather than silently overwritten.
+ *
  * Safe to re-run any number of times (idempotent) - it just recomputes
  * the same answer and no-ops once nothing differs.
  *
@@ -29,7 +41,8 @@
  *
  * Without --apply this is a dry run: it only prints what it *would*
  * change. Review that output, then re-run with --apply to actually write
- * the corrected dates.
+ * the corrected dates. Exits with a nonzero status if any row failed to
+ * read or write, so a bad run can't look like a clean success.
  */
 
 const { TableClient } = require('@azure/data-tables');
@@ -40,6 +53,10 @@ const CONTAINER_NAME = 'media'; // must match api/src/mediaBlob.ts
 const FALLBACK_TRIP_ID = 'transalpine-2026'; // must match api/src/tripId.ts
 const HEAD_READ_BYTES = 262144; // same head-read size the browser uses (photos.ts)
 const DATE_DIFF_TOLERANCE_MS = 60_000; // ignore sub-minute drift, not worth touching
+// The pre-fix bug set capturedAt = uploadedAt in the very same request, so
+// a generous tolerance still safely distinguishes "still carries the bug"
+// from "already corrected to some other, deliberately different value".
+const UPLOAD_STAMP_TOLERANCE_MS = 5 * 60 * 1000;
 
 function parseArgs(argv) {
   const args = { apply: false, trip: undefined, concurrency: 4 };
@@ -214,37 +231,69 @@ function readAscii(view, tiffStart, entry, little) {
   return str;
 }
 
-// EXIF ASCII datetimes look like "2026:07:18 14:32:05" - no timezone is
-// ever included, so this is necessarily treated as local wall-clock time
-// (whatever the camera's clock said when the shutter fired), same as the
-// browser-side fix in photos.ts.
-function exifDateToIso(raw) {
-  const match = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(raw || '');
-  if (!match) return undefined;
-  const [, year, month, day, hour, minute, second] = match;
-  const date = new Date(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second));
-  if (Number.isNaN(date.getTime())) return undefined;
-  if (date.getFullYear() < 2000) return undefined;
-  return date.toISOString();
+// EXIF ASCII datetimes look like "2026:07:18 14:32:05" and almost never
+// carry a timezone of their own - the (rare) separate Offset* tags are the
+// only reliable source of one. Without an offset tag, the date/time is
+// interpreted as UTC (via Date.UTC) rather than this machine's local
+// timezone: that keeps the exact same EXIF string producing the exact same
+// ISO value regardless of which operator's laptop runs this script, or
+// what the original uploading browser did - see the matching comment in
+// photos.ts's exifDateToIso. Rejects malformed calendar fields instead of
+// letting `new Date(...)` silently roll them into a fabricated date.
+function isValidExifCalendarDate(year, month, day, hour, minute, second) {
+  if (month < 1 || month > 12) return false;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+  const daysInMonth = [31, (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day >= 1 && day <= daysInMonth[month - 1];
 }
 
+function exifDateToIso(raw, offsetRaw) {
+  const match = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(raw || '');
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (!isValidExifCalendarDate(year, month, day, hour, minute, second)) return undefined;
+  if (year < 2000) return undefined;
+
+  let offsetMinutes = 0;
+  const offsetMatch = /^([+-])(\d{2}):(\d{2})$/.exec(offsetRaw || '');
+  if (offsetMatch) {
+    offsetMinutes = (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3])) * (offsetMatch[1] === '-' ? -1 : 1);
+  }
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - offsetMinutes * 60000;
+  return new Date(utcMs).toISOString();
+}
+
+// Tries DateTimeOriginal (+ OffsetTimeOriginal) first, then
+// DateTimeDigitized (+ OffsetTimeDigitized), then IFD0's own DateTime (+
+// OffsetTime) - each full tag pair tried in its own right so an invalid
+// higher-priority value doesn't block a usable fallback. Mirrors
+// readExifDateTaken in photos.ts.
 function readExifDateTaken(view, tiffStart, ifd0, little) {
+  const readTag = (ifd, dateTag, offsetTag) => {
+    const dateEntry = ifd[dateTag];
+    if (!dateEntry) return undefined;
+    const offsetEntry = offsetTag ? ifd[offsetTag] : undefined;
+    return exifDateToIso(
+      readAscii(view, tiffStart, dateEntry, little),
+      offsetEntry ? readAscii(view, tiffStart, offsetEntry, little) : undefined,
+    );
+  };
+
   const exifPointer = ifd0[0x8769];
   if (exifPointer) {
     const exifIfdOffset = view.getUint32(exifPointer.valueOffset, little);
     const exifIfd = readIfd(view, tiffStart, tiffStart + exifIfdOffset, little);
-    const dateEntry = exifIfd[0x9003] || exifIfd[0x9004];
-    if (dateEntry) {
-      const iso = exifDateToIso(readAscii(view, tiffStart, dateEntry, little));
-      if (iso) return iso;
-    }
+    const original = readTag(exifIfd, 0x9003, 0x9011);
+    if (original) return original;
+    const digitized = readTag(exifIfd, 0x9004, 0x9012);
+    if (digitized) return digitized;
   }
-  const ifd0DateEntry = ifd0[0x0132];
-  if (ifd0DateEntry) {
-    const iso = exifDateToIso(readAscii(view, tiffStart, ifd0DateEntry, little));
-    if (iso) return iso;
-  }
-  return undefined;
+  return readTag(ifd0, 0x0132, undefined);
 }
 
 function parseTiffCapturedAt(view, tiffStart) {
@@ -322,13 +371,21 @@ async function recoverCapturedAt(containerClient, blobPath) {
   }
 
   if (head.length >= 8 && readFourCc(headView, 4) === 'ftyp') {
+    let extent;
     try {
-      const extent = locateHeicExifExtent(headView);
-      if (!extent) return undefined;
-      // Exif item bytes can live anywhere in the file (typically after
-      // the head we already read) - fetch just that small, precisely
-      // located range instead of the whole photo.
-      const exifBuffer = await downloadRange(containerClient, blobPath, extent.offset, extent.length);
+      extent = locateHeicExifExtent(headView);
+    } catch {
+      return undefined;
+    }
+    if (!extent) return undefined;
+    // Exif item bytes can live anywhere in the file (typically after the
+    // head we already read) - fetch just that small, precisely located
+    // range instead of the whole photo. Deliberately NOT caught here: if
+    // this download fails, the Exif item is known to exist and we simply
+    // couldn't fetch it, which is a real error worth surfacing (and
+    // retrying/investigating), not the same as "no EXIF date found".
+    const exifBuffer = await downloadRange(containerClient, blobPath, extent.offset, extent.length);
+    try {
       return parseHeicCapturedAt(toDataView(exifBuffer));
     } catch {
       return undefined;
@@ -339,6 +396,18 @@ async function recoverCapturedAt(containerClient, blobPath) {
 }
 
 // --- Minimal concurrency limiter (no new dependency) ---
+
+// A stored/recovered pair counts as "already correct" only when they're
+// both within a short tolerance AND agree on which calendar day (UTC) the
+// photo falls on - a sub-minute drift straddling midnight (e.g. stored
+// 00:00:10, recovered 23:59:50 the day before) must NOT be treated as a
+// no-op, since postsForDay matches by date and these two values file the
+// photo under different days.
+function isSameCapture(storedMs, recoveredMs) {
+  if (!Number.isFinite(storedMs) || !Number.isFinite(recoveredMs)) return false;
+  if (Math.abs(recoveredMs - storedMs) > DATE_DIFF_TOLERANCE_MS) return false;
+  return new Date(storedMs).toISOString().slice(0, 10) === new Date(recoveredMs).toISOString().slice(0, 10);
+}
 
 async function runWithConcurrency(items, limit, worker) {
   let index = 0;
@@ -387,11 +456,19 @@ async function main() {
   }
   console.log(`Found ${entities.length} post(s) in partition '${tripId}'.`);
 
-  const summary = { scanned: 0, videosSkipped: 0, noExifDate: 0, alreadyCorrect: 0, changed: 0, errors: 0 };
+  const summary = {
+    scanned: 0,
+    videosSkipped: 0,
+    noExifDate: 0,
+    alreadyCorrect: 0,
+    needsReview: 0,
+    updated: 0,
+    errors: 0,
+  };
 
   await runWithConcurrency(entities, args.concurrency, async (entity) => {
     summary.scanned += 1;
-    const { rowKey, mediaType, blobPath, capturedAt } = entity;
+    const { rowKey, mediaType, blobPath, capturedAt, uploadedAt, etag } = entity;
 
     if (mediaType === 'video') {
       summary.videosSkipped += 1;
@@ -414,24 +491,50 @@ async function main() {
 
     const storedMs = new Date(capturedAt).getTime();
     const recoveredMs = new Date(recovered).getTime();
-    if (Number.isFinite(storedMs) && Math.abs(recoveredMs - storedMs) <= DATE_DIFF_TOLERANCE_MS) {
+
+    if (isSameCapture(storedMs, recoveredMs)) {
       summary.alreadyCorrect += 1;
       return;
     }
 
-    summary.changed += 1;
+    const uploadedMs = new Date(uploadedAt).getTime();
+    const looksLikeUnfixedUploadStamp =
+      Number.isFinite(storedMs) && Number.isFinite(uploadedMs) && Math.abs(storedMs - uploadedMs) <= UPLOAD_STAMP_TOLERANCE_MS;
+
+    if (!looksLikeUnfixedUploadStamp) {
+      // capturedAt already diverges from uploadedAt on its own - almost
+      // certainly a deliberate correction (via mediaItemPatch) rather than
+      // the pre-fix bug, even if it doesn't match what EXIF says (e.g. the
+      // camera's own clock was wrong). Don't second-guess a human.
+      summary.needsReview += 1;
+      console.warn(
+        `[needs-review] ${rowKey} (${blobPath}): stored capturedAt ${capturedAt} differs from both EXIF (${recovered}) ` +
+          `and uploadedAt (${uploadedAt}) - doesn't look like the pre-fix upload-time stamp. Skipping; review by hand.`,
+      );
+      return;
+    }
+
     console.log(`[${args.apply ? 'apply' : 'dry-run'}] ${rowKey} (${blobPath}): ${capturedAt} -> ${recovered}`);
 
-    if (args.apply) {
-      try {
-        await tableClient.updateEntity(
-          { partitionKey: entity.partitionKey, rowKey, capturedAt: recovered },
-          'Merge',
-        );
-      } catch (error) {
-        summary.errors += 1;
-        console.error(`[error] Failed to update ${rowKey}: ${error && error.message ? error.message : error}`);
-      }
+    if (!args.apply) {
+      summary.updated += 1;
+      return;
+    }
+
+    try {
+      // Condition the write on the etag read at listing time: if the row
+      // was edited (e.g. a manual correction) after we listed it but
+      // before this write lands, the update is rejected instead of
+      // silently clobbering that newer edit.
+      await tableClient.updateEntity(
+        { partitionKey: entity.partitionKey, rowKey, capturedAt: recovered },
+        'Merge',
+        { etag },
+      );
+      summary.updated += 1;
+    } catch (error) {
+      summary.errors += 1;
+      console.error(`[error] Failed to update ${rowKey}: ${error && error.message ? error.message : error}`);
     }
   });
 
@@ -440,10 +543,15 @@ async function main() {
   console.log(`  Videos skipped:       ${summary.videosSkipped}`);
   console.log(`  No EXIF date found:   ${summary.noExifDate}`);
   console.log(`  Already correct:      ${summary.alreadyCorrect}`);
-  console.log(`  ${args.apply ? 'Updated' : 'Would update'}:          ${summary.changed}`);
+  console.log(`  Needs manual review:  ${summary.needsReview}`);
+  console.log(`  ${args.apply ? 'Updated' : 'Would update'}:          ${summary.updated}`);
   console.log(`  Errors:               ${summary.errors}`);
-  if (!args.apply && summary.changed > 0) {
+  if (!args.apply && summary.updated > 0) {
     console.log('\nRe-run with --apply to write these corrected dates.');
+  }
+  if (summary.errors > 0) {
+    // Make a partially-failed run impossible to mistake for a clean one.
+    process.exitCode = 1;
   }
 }
 

@@ -395,48 +395,80 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
   }
 
   // DateTimeOriginal (preferred - when the shutter actually fired) lives in
-  // the Exif SubIFD (pointed to by IFD0 tag 0x8769), tag 0x9003. Falls back
-  // to DateTimeDigitized (0x9004) in that same sub-IFD, then to IFD0's own
-  // DateTime tag (0x0132, usually "last modified") if there's no Exif
-  // SubIFD at all. Returns an ISO string, or undefined if no usable date
-  // tag is present/parseable.
+  // the Exif SubIFD (pointed to by IFD0 tag 0x8769), tag 0x9003, paired
+  // with an optional OffsetTimeOriginal (0x9011). Falls back to
+  // DateTimeDigitized (0x9004, offset 0x9012) in that same sub-IFD, then to
+  // IFD0's own DateTime tag (0x0132, usually "last modified", offset
+  // 0x9010) if there's no Exif SubIFD at all. Each tag is tried in full
+  // (date + its own offset) before moving to the next, so an invalid higher
+  // -priority value doesn't block a usable fallback. Returns an ISO
+  // string, or undefined if no usable date tag is present/parseable.
   function readExifDateTaken(view, tiffStart, ifd0, little) {
+    const readTag = (ifd, dateTag, offsetTag) => {
+      const dateEntry = ifd[dateTag];
+      if (!dateEntry) return undefined;
+      const offsetEntry = offsetTag ? ifd[offsetTag] : undefined;
+      return exifDateToIso(
+        readAscii(view, tiffStart, dateEntry, little),
+        offsetEntry ? readAscii(view, tiffStart, offsetEntry, little) : undefined,
+      );
+    };
+
     const exifPointer = ifd0[0x8769];
     if (exifPointer) {
       const exifIfdOffset = view.getUint32(exifPointer.valueOffset, little);
       const exifIfd = readIfd(view, tiffStart, tiffStart + exifIfdOffset, little);
-      const dateEntry = exifIfd[0x9003] || exifIfd[0x9004];
-      if (dateEntry) {
-        const iso = exifDateToIso(readAscii(view, tiffStart, dateEntry, little));
-        if (iso) return iso;
-      }
+      const original = readTag(exifIfd, 0x9003, 0x9011);
+      if (original) return original;
+      const digitized = readTag(exifIfd, 0x9004, 0x9012);
+      if (digitized) return digitized;
     }
-    const ifd0DateEntry = ifd0[0x0132];
-    if (ifd0DateEntry) {
-      const iso = exifDateToIso(readAscii(view, tiffStart, ifd0DateEntry, little));
-      if (iso) return iso;
-    }
-    return undefined;
+    return readTag(ifd0, 0x0132, undefined);
   }
 
-  // EXIF ASCII datetimes look like "2026:07:18 14:32:05" - no timezone is
-  // ever included, so this is necessarily treated as local wall-clock time
-  // (whatever the camera's clock said when the shutter fired), which is
-  // the best available approximation without a timezone tag.
-  function exifDateToIso(raw) {
-    const match = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(raw || '');
+  // Month/day/hour/minute/second ranges a valid EXIF ASCII datetime must
+  // fall within - rejects malformed calendar fields (e.g.
+  // "2026:00:00 00:00:00") that new Date(...) would otherwise silently
+  // roll over into a fabricated nearby date instead of being treated as
+  // "no real date".
+  function isValidExifCalendarDate(year, month, day, hour, minute, second) {
+    if (month < 1 || month > 12) return false;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return false;
+    const daysInMonth = [31, (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return day >= 1 && day <= daysInMonth[month - 1];
+  }
+
+  // EXIF ASCII datetimes look like "2026:07:18 14:32:05" and almost never
+  // carry a timezone of their own - the (rare) separate Offset* tags are
+  // the only reliable source of one. Without an offset tag, the date/time
+  // is interpreted as UTC (via Date.UTC) rather than the uploading
+  // device/host's local timezone: that keeps the exact same EXIF string
+  // producing the exact same ISO value everywhere (any phone's browser,
+  // any operator's laptop running the backfill script), so a correction
+  // never shifts a photo across a day boundary depending on who/where it's
+  // processed.
+  function exifDateToIso(raw, offsetRaw) {
+    const match = /^(\\d{4}):(\\d{2}):(\\d{2}) (\\d{2}):(\\d{2}):(\\d{2})/.exec(raw || '');
     if (!match) return undefined;
-    const [, year, month, day, hour, minute, second] = match;
-    const date = new Date(
-      Number(year), Number(month) - 1, Number(day),
-      Number(hour), Number(minute), Number(second),
-    );
-    if (Number.isNaN(date.getTime())) return undefined;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6]);
+    if (!isValidExifCalendarDate(year, month, day, hour, minute, second)) return undefined;
     // Guard against obviously-bogus dates some cameras write when their
     // clock was never set (e.g. a 1970s/2000s placeholder) - treat those
     // as "no real date" rather than mis-filing the post decades off.
-    if (date.getFullYear() < 2000) return undefined;
-    return date.toISOString();
+    if (year < 2000) return undefined;
+
+    let offsetMinutes = 0;
+    const offsetMatch = /^([+-])(\\d{2}):(\\d{2})$/.exec(offsetRaw || '');
+    if (offsetMatch) {
+      offsetMinutes = (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3])) * (offsetMatch[1] === '-' ? -1 : 1);
+    }
+    const utcMs = Date.UTC(year, month - 1, day, hour, minute, second) - offsetMinutes * 60000;
+    return new Date(utcMs).toISOString();
   }
 
   // Returns { lat?, lon?, capturedAt? } (any subset may be present) or null
@@ -447,39 +479,52 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
     const ifd0 = readIfd(view, tiffStart, tiffStart + ifd0Offset, little);
     const result = {};
 
-    const gpsPointer = ifd0[0x8825];
-    if (gpsPointer) {
-      const gpsIfdOffset = view.getUint32(gpsPointer.valueOffset, little);
-      const gps = readIfd(view, tiffStart, tiffStart + gpsIfdOffset, little);
+    // GPS and capture-date parsing are independently guarded: malformed
+    // bytes in one IFD (a corrupt pointer/offset causing an out-of-range
+    // read) must not throw away an already-recovered, perfectly valid
+    // value from the other.
+    try {
+      const gpsPointer = ifd0[0x8825];
+      if (gpsPointer) {
+        const gpsIfdOffset = view.getUint32(gpsPointer.valueOffset, little);
+        const gps = readIfd(view, tiffStart, tiffStart + gpsIfdOffset, little);
 
-      const latRefEntry = gps[0x0001];
-      const latEntry = gps[0x0002];
-      const lonRefEntry = gps[0x0003];
-      const lonEntry = gps[0x0004];
-      if (latEntry && lonEntry && latRefEntry && lonRefEntry) {
-        const latDms = readRationalArray(view, tiffStart, latEntry, little);
-        const lonDms = readRationalArray(view, tiffStart, lonEntry, little);
-        if (latDms.length >= 3 && lonDms.length >= 3) {
-          let lat = latDms[0] + latDms[1] / 60 + latDms[2] / 3600;
-          let lon = lonDms[0] + lonDms[1] / 60 + lonDms[2] / 3600;
-          if (readAscii(view, tiffStart, latRefEntry, little) === 'S') lat = -lat;
-          if (readAscii(view, tiffStart, lonRefEntry, little) === 'W') lon = -lon;
-          // Some phones write a placeholder all-zero GPS IFD when
-          // location services were off at capture time (0/1 is finite, so
-          // the isFinite check alone wouldn't catch it) - (0, 0) is Null
-          // Island, nowhere near this trip's route, so treat it the same
-          // as "no GPS data" rather than plotting a bogus pin in the Gulf
-          // of Guinea.
-          if (isFinite(lat) && isFinite(lon) && !(lat === 0 && lon === 0)) {
-            result.lat = lat;
-            result.lon = lon;
+        const latRefEntry = gps[0x0001];
+        const latEntry = gps[0x0002];
+        const lonRefEntry = gps[0x0003];
+        const lonEntry = gps[0x0004];
+        if (latEntry && lonEntry && latRefEntry && lonRefEntry) {
+          const latDms = readRationalArray(view, tiffStart, latEntry, little);
+          const lonDms = readRationalArray(view, tiffStart, lonEntry, little);
+          if (latDms.length >= 3 && lonDms.length >= 3) {
+            let lat = latDms[0] + latDms[1] / 60 + latDms[2] / 3600;
+            let lon = lonDms[0] + lonDms[1] / 60 + lonDms[2] / 3600;
+            if (readAscii(view, tiffStart, latRefEntry, little) === 'S') lat = -lat;
+            if (readAscii(view, tiffStart, lonRefEntry, little) === 'W') lon = -lon;
+            // Some phones write a placeholder all-zero GPS IFD when
+            // location services were off at capture time (0/1 is finite, so
+            // the isFinite check alone wouldn't catch it) - (0, 0) is Null
+            // Island, nowhere near this trip's route, so treat it the same
+            // as "no GPS data" rather than plotting a bogus pin in the Gulf
+            // of Guinea.
+            if (isFinite(lat) && isFinite(lon) && !(lat === 0 && lon === 0)) {
+              result.lat = lat;
+              result.lon = lon;
+            }
           }
         }
       }
+    } catch {
+      // Malformed GPS IFD - fall through without GPS, still try the date.
     }
 
-    const capturedAt = readExifDateTaken(view, tiffStart, ifd0, little);
-    if (capturedAt) result.capturedAt = capturedAt;
+    try {
+      const capturedAt = readExifDateTaken(view, tiffStart, ifd0, little);
+      if (capturedAt) result.capturedAt = capturedAt;
+    } catch {
+      // Malformed date SubIFD - fall through without a date; GPS (if any)
+      // parsed above is kept.
+    }
 
     return Object.keys(result).length > 0 ? result : null;
   }
