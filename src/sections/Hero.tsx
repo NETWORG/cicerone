@@ -1,5 +1,6 @@
 import { ChevronDown, Flag } from 'lucide-react';
-import photo1 from '../assets/photos/2025/2025-16.jpg';
+// Crews' convoy on the road during Transalpine 2026.
+import heroPhoto from '../assets/photos/2026/convoy.jpg';
 
 export default function Hero() {
   return (
@@ -10,9 +11,9 @@ export default function Hero() {
       {/* Background photo */}
       <div className="absolute inset-0">
         <img
-          src={photo1}
-          alt="Open road"
-          className="w-full h-full object-cover opacity-40"
+          src={heroPhoto}
+          alt="Rallye crews and their cars stopped by the road"
+          className="hero-photo w-full h-full object-cover"
         />
         <div className="absolute inset-0 hero-gradient" />
       </div>
@@ -20,7 +21,7 @@ export default function Hero() {
       {/* Content */}
       <div className="relative z-10 text-center px-4 max-w-4xl mx-auto">
         {/* Edition badge */}
-        <div className="inline-flex items-center gap-2 border border-white/50 text-white/90 text-sm font-medium px-4 py-2 rounded-full mb-8">
+        <div className="inline-flex items-center gap-2 border border-khaki-300/70 text-khaki-300 text-sm font-medium px-4 py-2 rounded-full mb-8">
           <Flag size={14} strokeWidth={1.5} />
           <span>The Liberation Trail · April 2027</span>
         </div>
@@ -31,7 +32,7 @@ export default function Hero() {
           <span className="text-rally-500">RALLYE</span>
         </h1>
 
-        <p className="font-display text-2xl sm:text-3xl text-white/70 tracking-wider mb-4">
+        <p className="font-stencil font-extrabold text-[1.65rem] sm:text-4xl md:text-[2.6rem] text-khaki-300 tracking-[0.12em] mb-4">
           2027: THE LIBERATION TRAIL
         </p>
 

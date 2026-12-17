@@ -34,11 +34,15 @@
   --color-ink-500: #6b6864;
   --color-ink-300: #a8a5a2;
 
+  /* ── 2027 Liberation Trail accent (hero only) ── */
+  --color-khaki-300: #d6c79c;
+
   --color-accent-red:  #c8102e;
   --color-accent-blue: #1d4ed8;
 
   --font-display: 'Bebas Neue', 'Impact', ui-sans-serif, system-ui, sans-serif;
   --font-sans:    'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-stencil: 'Big Shoulders Stencil Display', 'Bebas Neue', 'Impact', ui-sans-serif, sans-serif;
 
   --spacing-section: 5rem;
 }
@@ -132,14 +136,21 @@ body {
   .route-map-sidebar { height: 820px; }
 }
 
-/* ── Hero gradient (dark overlay over photo, uniform top/bottom) ── */
+/* ── Hero photo: muted olive/sepia look for the 2027 Liberation Trail ── */
+.hero-photo {
+  object-position: center 62%;
+  filter: grayscale(0.6) sepia(0.45) saturate(0.85) contrast(1.08);
+  opacity: 0.6;
+}
+
+/* ── Hero gradient (olive-tinted dark overlay, uniform top/bottom) ── */
 .hero-gradient {
   background: linear-gradient(
     180deg,
-    rgba(8,7,7,0.75) 0%,
-    rgba(8,7,7,0.45) 35%,
-    rgba(8,7,7,0.55) 65%,
-    rgba(8,7,7,0.92) 100%
+    rgba(22,24,14,0.78) 0%,
+    rgba(34,37,20,0.4) 38%,
+    rgba(34,37,20,0.48) 65%,
+    rgba(14,15,9,0.94) 100%
   );
 }
 

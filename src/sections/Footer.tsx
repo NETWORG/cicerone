@@ -11,12 +11,9 @@ export default function Footer() {
         {/* Nav links */}
         <nav className="flex flex-wrap justify-center gap-x-6 gap-y-2">
           {[
-            ['#home', '2027'],
-            ['#route', '2026 Route'],
-            ['#follow', 'Photos'],
-            ['#itinerary', 'Itinerary'],
-            ['#crews', 'Crews'],
-            ['#last-year', '2025'],
+            ['#home', 'Liberation Trail 2027'],
+            ['#route', 'Transalpine 2026'],
+            ['#last-year', 'Gumbalkan 2025'],
           ].map(([href, label]) => (
             <a
               key={href}
