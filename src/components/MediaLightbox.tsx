@@ -8,6 +8,17 @@ import type { MediaPost } from '../hooks/useMediaPosts';
 // Kept small - this is metadata-only JSON, but no reason to over-fetch.
 const PAGE_SIZE = 24;
 
+function dedupeById(list: MediaPost[]): MediaPost[] {
+  const seen = new Set<string>();
+  const result: MediaPost[] = [];
+  for (const p of list) {
+    if (seen.has(p.id)) continue;
+    seen.add(p.id);
+    result.push(p);
+  }
+  return result;
+}
+
 /**
  * Fullscreen overlay for browsing one or more uploaded photos/videos at
  * full size. This is the *single shared viewer* for every place photos can
@@ -45,7 +56,13 @@ export default function MediaLightbox({
   const [hasMore, setHasMore] = useState(enablePagination);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const allPosts = enablePagination ? [...posts, ...extraPosts] : posts;
+  // `posts` is poll-refreshed (every 30s, see useMediaPosts) while this
+  // stays open, and that poll always re-fetches from the newest page -
+  // so it can re-include a post we already paged into `extraPosts` on
+  // demand (e.g. an older photo that was uploaded late). Dedupe by id,
+  // keeping the `posts` copy first, so the merged list never shows the
+  // same post twice (which would also inflate the "x / n" counter).
+  const allPosts = enablePagination ? dedupeById([...posts, ...extraPosts]) : posts;
 
   // `index` is only set from `initialIndex` on mount; if a caller swaps
   // `posts` while this stays open (e.g. `PhotoStreamTile` re-fetching) and
@@ -87,25 +104,37 @@ export default function MediaLightbox({
   }, [post?.id, post?.mediaType, post?.displayUrl]);
 
   function goPrev() {
+    // Guarded (both here and at every call site) while a goNext() page
+    // fetch is in flight - otherwise this can change `index` based on the
+    // allPosts.length *before* that fetch resolves, and the fetch's own
+    // `setIndex` (keyed off the length/index at the time it was kicked
+    // off) would then clobber whatever this just set.
+    if (loadingMore) return;
     setIndex((i) => (Math.min(i, allPosts.length - 1) - 1 + allPosts.length) % allPosts.length);
   }
 
   async function goNext() {
+    if (loadingMore) return;
+
     if (index < allPosts.length - 1) {
-      setIndex(index + 1);
+      setIndex((i) => i + 1);
       return;
     }
 
-    if (enablePagination && hasMore && !loadingMore) {
+    if (enablePagination && hasMore) {
       setLoadingMore(true);
       try {
         const last = allPosts[allPosts.length - 1];
-        const params = new URLSearchParams({ before: last.capturedAt, limit: String(PAGE_SIZE) });
+        const params = new URLSearchParams({
+          before: last.capturedAt,
+          beforeId: last.id,
+          limit: String(PAGE_SIZE),
+        });
         const res = await fetch(`/api/media?${params}`, { cache: 'no-store' });
         if (res.ok) {
           const data: { posts: MediaPost[]; hasMore: boolean } = await res.json();
           if (data.posts.length > 0) {
-            setExtraPosts((prev) => [...prev, ...data.posts]);
+            setExtraPosts((prev) => dedupeById([...prev, ...data.posts]));
             setHasMore(data.hasMore);
             setIndex((i) => i + 1);
             return;
@@ -126,8 +155,8 @@ export default function MediaLightbox({
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
-      else if (canNavigate && e.key === 'ArrowLeft') goPrev();
-      else if (canNavigate && e.key === 'ArrowRight') goNext();
+      else if (canNavigate && !loadingMore && e.key === 'ArrowLeft') goPrev();
+      else if (canNavigate && !loadingMore && e.key === 'ArrowRight') goNext();
     }
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
@@ -185,8 +214,9 @@ export default function MediaLightbox({
             e.stopPropagation();
             goPrev();
           }}
+          disabled={loadingMore}
           aria-label="Previous photo"
-          className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 flex items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/30 hover:bg-black/90 transition-colors"
+          className="absolute left-2 sm:left-4 top-1/2 -translate-y-1/2 z-10 w-11 h-11 flex items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/30 hover:bg-black/90 transition-colors disabled:opacity-50"
         >
           <ChevronLeft size={24} strokeWidth={1.75} />
         </button>
