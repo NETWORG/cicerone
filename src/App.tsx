@@ -1,5 +1,6 @@
 import Nav from './components/Nav';
 import Hero from './sections/Hero';
+import StorySection from './sections/StorySection';
 import RouteSection from './sections/RouteSection';
 import FollowSection from './sections/FollowSection';
 import ItinerarySection from './sections/ItinerarySection';
@@ -13,6 +14,7 @@ export default function App() {
       <Nav />
       <main>
         <Hero />
+        <StorySection />
         <RouteSection />
         <FollowSection />
         <ItinerarySection />

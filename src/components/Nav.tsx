@@ -21,8 +21,8 @@ export default function Nav() {
 
   return (
     <header className="fixed top-0 inset-x-0 z-50">
-      {/* Red racing stripe */}
-      <div className="h-1 bg-rally-500 w-full" />
+      {/* Olive stripe with a red pinstripe (2027 Liberation Trail) */}
+      <div className="h-1.5 w-full bg-olive-950 border-b-2 border-rally-500" />
 
       <div
         className={`bg-white transition-shadow duration-200 ${

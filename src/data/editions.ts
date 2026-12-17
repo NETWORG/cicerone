@@ -19,7 +19,7 @@ export const EDITIONS: Edition[] = [
     active: true,
     countries: ['CZ', 'DE', 'LU', 'BE', 'NL'],
     summary:
-      'In 1944, the Allies fought their way from the Ardennes to northern Germany. In April 2027, we’re driving the same route from Prague.',
+      'In 1944–45, the Allies fought their way from the Ardennes to northern Germany. In April 2027, we’re driving the same route from Prague.',
   },
   {
     id: 'transalpine-2026',

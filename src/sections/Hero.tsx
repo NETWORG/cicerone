@@ -29,7 +29,8 @@ export default function Hero() {
         {/* Title */}
         <h1 className="font-display text-6xl sm:text-8xl md:text-9xl text-white leading-none mb-4 tracking-widest">
           CICERONE<br />
-          <span className="text-rally-500">RALLYE</span>
+          {/* rally-400, not 500: the darker red is too low-contrast on the olive overlay. */}
+          <span className="text-rally-400">RALLYE</span>
         </h1>
 
         <p className="font-stencil font-extrabold text-[1.65rem] sm:text-4xl md:text-[2.6rem] text-khaki-300 tracking-[0.12em] mb-4">
@@ -40,13 +41,16 @@ export default function Hero() {
           Prague → Benelux → Hamburg → Prague
         </p>
         <p className="text-white/50 text-sm sm:text-base max-w-xl mx-auto mb-10">
-          In 1944, the Allies fought their way from the Ardennes to northern Germany.
+          In 1944–45, the Allies fought their way from the Ardennes to northern Germany.
           In April 2027, we’re driving the same route from Prague.
         </p>
 
         {/* CTA */}
         <div className="flex flex-col sm:flex-row gap-4 justify-center">
-          <a href="#route" className="btn-primary text-base px-8 py-4">
+          <a href="#story" className="btn-khaki justify-center text-base px-8 py-4">
+            Why this route
+          </a>
+          <a href="#route" className="btn-ghost-light justify-center text-base px-8 py-4">
             Relive Transalpine 2026
           </a>
         </div>
