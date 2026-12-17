@@ -8,14 +8,17 @@ import { app, HttpRequest, HttpResponseInit, InvocationContext } from '@azure/fu
  * mirrors trackerRedirect.ts.
  *
  * Upload flow performed entirely in the browser:
- *   1. Try to read a geotag straight out of the file's EXIF data (JPEG and
- *      HEIC/HEIF - covers Android and iPhone camera photos, plus most
- *      library picks). If that's missing (video/screenshot/no geotag),
- *      show a Google Maps picker so the uploader can drop a pin
- *      themselves, or skip it entirely.
+ *   1. Try to read a geotag *and* the real capture date straight out of
+ *      the file's EXIF data (JPEG and HEIC/HEIF - covers Android and
+ *      iPhone camera photos, plus most library picks), in a single parse
+ *      pass (see readExifMetadata). If the geotag is missing (video/
+ *      screenshot/no geotag), show a Google Maps picker so the uploader
+ *      can drop a pin themselves, or skip it entirely. If the capture
+ *      date is missing, fall back to the upload-time clock.
  *   2. POST /api/media/sas        -> get a short-lived write-only SAS URL
  *   3. PUT <file> to that SAS URL -> direct to Blob Storage, no compute
- *   4. POST /api/media/complete   -> record metadata (incl. location)
+ *   4. POST /api/media/complete   -> record metadata (incl. location and
+ *      capturedAt)
  *
  * The shared upload token is embedded server-side (same pattern as the
  * Maps API key below) rather than read from a `?token=` query param - so
@@ -160,10 +163,12 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
     });
   }
 
-  // --- EXIF GPS extraction. Supports JPEG (covers Android camera photos
-  // and most gallery picks) and HEIC/HEIF (the default iPhone camera
-  // format). Video never carries parseable EXIF here, so it always falls
-  // through to the manual map picker below. ---
+  // --- EXIF extraction (GPS + capture date). Supports JPEG (covers Android
+  // camera photos and most gallery picks) and HEIC/HEIF (the default
+  // iPhone camera format). Video never carries parseable EXIF here, so it
+  // always falls through to the manual map picker / upload-time clock
+  // below. Both GPS and the capture date are pulled from the same TIFF
+  // parse pass, so a file's head bytes are only read once. ---
   function readFileSlice(file, start, end) {
     return new Promise((resolve) => {
       const reader = new FileReader();
@@ -173,7 +178,10 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
     });
   }
 
-  async function readExifGps(file) {
+  // Returns { lat?, lon?, capturedAt? } (any subset may be missing) or
+  // null if the file isn't a recognized photo / has no parseable EXIF at
+  // all. capturedAt, when present, is an ISO string.
+  async function readExifMetadata(file) {
     // Skip outright only for types we know can't be JPEG/HEIC (video,
     // audio, etc). Some browsers/flows (iOS shares, some camera/gallery
     // picks) leave file.type empty even for real photos, so an empty type
@@ -189,7 +197,7 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
 
     if (headView.byteLength >= 4 && headView.getUint16(0, false) === 0xffd8) {
       try {
-        return parseExifGps(head);
+        return parseJpegExif(head);
       } catch {
         return null;
       }
@@ -386,40 +394,97 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
     return str;
   }
 
+  // DateTimeOriginal (preferred - when the shutter actually fired) lives in
+  // the Exif SubIFD (pointed to by IFD0 tag 0x8769), tag 0x9003. Falls back
+  // to DateTimeDigitized (0x9004) in that same sub-IFD, then to IFD0's own
+  // DateTime tag (0x0132, usually "last modified") if there's no Exif
+  // SubIFD at all. Returns an ISO string, or undefined if no usable date
+  // tag is present/parseable.
+  function readExifDateTaken(view, tiffStart, ifd0, little) {
+    const exifPointer = ifd0[0x8769];
+    if (exifPointer) {
+      const exifIfdOffset = view.getUint32(exifPointer.valueOffset, little);
+      const exifIfd = readIfd(view, tiffStart, tiffStart + exifIfdOffset, little);
+      const dateEntry = exifIfd[0x9003] || exifIfd[0x9004];
+      if (dateEntry) {
+        const iso = exifDateToIso(readAscii(view, tiffStart, dateEntry, little));
+        if (iso) return iso;
+      }
+    }
+    const ifd0DateEntry = ifd0[0x0132];
+    if (ifd0DateEntry) {
+      const iso = exifDateToIso(readAscii(view, tiffStart, ifd0DateEntry, little));
+      if (iso) return iso;
+    }
+    return undefined;
+  }
+
+  // EXIF ASCII datetimes look like "2026:07:18 14:32:05" - no timezone is
+  // ever included, so this is necessarily treated as local wall-clock time
+  // (whatever the camera's clock said when the shutter fired), which is
+  // the best available approximation without a timezone tag.
+  function exifDateToIso(raw) {
+    const match = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(raw || '');
+    if (!match) return undefined;
+    const [, year, month, day, hour, minute, second] = match;
+    const date = new Date(
+      Number(year), Number(month) - 1, Number(day),
+      Number(hour), Number(minute), Number(second),
+    );
+    if (Number.isNaN(date.getTime())) return undefined;
+    // Guard against obviously-bogus dates some cameras write when their
+    // clock was never set (e.g. a 1970s/2000s placeholder) - treat those
+    // as "no real date" rather than mis-filing the post decades off.
+    if (date.getFullYear() < 2000) return undefined;
+    return date.toISOString();
+  }
+
+  // Returns { lat?, lon?, capturedAt? } (any subset may be present) or null
+  // if neither a usable GPS tag nor a usable date tag was found.
   function parseTiff(view, tiffStart) {
     const little = view.getUint16(tiffStart, false) === 0x4949;
     const ifd0Offset = view.getUint32(tiffStart + 4, little);
     const ifd0 = readIfd(view, tiffStart, tiffStart + ifd0Offset, little);
+    const result = {};
+
     const gpsPointer = ifd0[0x8825];
-    if (!gpsPointer) return null;
-    const gpsIfdOffset = view.getUint32(gpsPointer.valueOffset, little);
-    const gps = readIfd(view, tiffStart, tiffStart + gpsIfdOffset, little);
+    if (gpsPointer) {
+      const gpsIfdOffset = view.getUint32(gpsPointer.valueOffset, little);
+      const gps = readIfd(view, tiffStart, tiffStart + gpsIfdOffset, little);
 
-    const latRefEntry = gps[0x0001];
-    const latEntry = gps[0x0002];
-    const lonRefEntry = gps[0x0003];
-    const lonEntry = gps[0x0004];
-    if (!latEntry || !lonEntry || !latRefEntry || !lonRefEntry) return null;
+      const latRefEntry = gps[0x0001];
+      const latEntry = gps[0x0002];
+      const lonRefEntry = gps[0x0003];
+      const lonEntry = gps[0x0004];
+      if (latEntry && lonEntry && latRefEntry && lonRefEntry) {
+        const latDms = readRationalArray(view, tiffStart, latEntry, little);
+        const lonDms = readRationalArray(view, tiffStart, lonEntry, little);
+        if (latDms.length >= 3 && lonDms.length >= 3) {
+          let lat = latDms[0] + latDms[1] / 60 + latDms[2] / 3600;
+          let lon = lonDms[0] + lonDms[1] / 60 + lonDms[2] / 3600;
+          if (readAscii(view, tiffStart, latRefEntry, little) === 'S') lat = -lat;
+          if (readAscii(view, tiffStart, lonRefEntry, little) === 'W') lon = -lon;
+          // Some phones write a placeholder all-zero GPS IFD when
+          // location services were off at capture time (0/1 is finite, so
+          // the isFinite check alone wouldn't catch it) - (0, 0) is Null
+          // Island, nowhere near this trip's route, so treat it the same
+          // as "no GPS data" rather than plotting a bogus pin in the Gulf
+          // of Guinea.
+          if (isFinite(lat) && isFinite(lon) && !(lat === 0 && lon === 0)) {
+            result.lat = lat;
+            result.lon = lon;
+          }
+        }
+      }
+    }
 
-    const latDms = readRationalArray(view, tiffStart, latEntry, little);
-    const lonDms = readRationalArray(view, tiffStart, lonEntry, little);
-    if (latDms.length < 3 || lonDms.length < 3) return null;
+    const capturedAt = readExifDateTaken(view, tiffStart, ifd0, little);
+    if (capturedAt) result.capturedAt = capturedAt;
 
-    let lat = latDms[0] + latDms[1] / 60 + latDms[2] / 3600;
-    let lon = lonDms[0] + lonDms[1] / 60 + lonDms[2] / 3600;
-    if (readAscii(view, tiffStart, latRefEntry, little) === 'S') lat = -lat;
-    if (readAscii(view, tiffStart, lonRefEntry, little) === 'W') lon = -lon;
-    if (!isFinite(lat) || !isFinite(lon)) return null;
-    // Some phones write a placeholder all-zero GPS IFD when location
-    // services were off at capture time (0/1 is finite, so the isFinite
-    // check above doesn't catch it) - (0, 0) is Null Island, nowhere near
-    // this trip's route, so treat it the same as "no GPS data" rather
-    // than plotting a bogus pin in the Gulf of Guinea.
-    if (lat === 0 && lon === 0) return null;
-    return { lat: lat, lon: lon };
+    return Object.keys(result).length > 0 ? result : null;
   }
 
-  function parseExifGps(buffer) {
+  function parseJpegExif(buffer) {
     const view = new DataView(buffer);
     if (view.byteLength < 4 || view.getUint16(0, false) !== 0xffd8) return null;
     let offset = 2;
@@ -566,10 +631,16 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
     });
   }
 
-  async function resolveLocation(file) {
-    const exifCoords = await readExifGps(file);
-    if (exifCoords) return exifCoords;
-    return await openLocationPicker();
+  // Reads EXIF once per file and resolves both the location (falling back
+  // to the manual map picker, same as before) and the real capture date
+  // (falling back to undefined - uploadOne then falls back to "now").
+  async function resolveUploadMetadata(file) {
+    const exif = await readExifMetadata(file);
+    const coords = exif && exif.lat !== undefined && exif.lon !== undefined
+      ? { lat: exif.lat, lon: exif.lon }
+      : await openLocationPicker();
+    const capturedAt = exif ? exif.capturedAt : undefined;
+    return { coords, capturedAt };
   }
 
   // --- Thumbnail generation. Map pins/clusters render tiny (~40px) - no
@@ -657,7 +728,7 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
     throw lastError;
   }
 
-  async function uploadOne(file, coords) {
+  async function uploadOne(file, coords, capturedAt) {
     setStatus('Preparing upload for ' + file.name + '...');
     // Kick off thumbnail generation in parallel with requesting the SAS
     // URLs - independent work, no reason to serialize it.
@@ -726,7 +797,12 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
           contentType: file.type,
           lat: coords ? coords.lat : undefined,
           lon: coords ? coords.lon : undefined,
-          capturedAt: new Date().toISOString(),
+          // Prefer the real EXIF capture date (see readExifMetadata) so
+          // photos uploaded well after they were taken - common on a rally
+          // with patchy signal - still land on the day they were actually
+          // shot. Falls back to upload time only when EXIF has no usable
+          // date (video, screenshot, stripped metadata, etc).
+          capturedAt: capturedAt || new Date().toISOString(),
           uploadedBy: currentEmail,
           thumbBlobPath: uploadedThumbBlobPath,
         }),
@@ -758,8 +834,8 @@ function renderPage(mapsApiKey: string | undefined, mediaUploadToken: string | u
 
     for (const file of files) {
       try {
-        const coords = await resolveLocation(file);
-        await uploadOne(file, coords);
+        const { coords, capturedAt } = await resolveUploadMetadata(file);
+        await uploadOne(file, coords, capturedAt);
       } catch (error) {
         setStatus('Failed: ' + (error && error.message ? error.message : error));
         return;
